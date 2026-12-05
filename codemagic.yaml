@@ -39,6 +39,7 @@ workflows:
       - name: Generate platform files & add iOS permissions
         script: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          rm -f ios/Runner/Info.plist
           flutter create --org com.motolink --project-name motolink_intercom .
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           python3 -c '
@@ -50,6 +51,20 @@ workflows:
           d["NSMicrophoneUsageDescription"] = "MotoLink needs microphone access for hands-free helmet intercom."
           d["NSLocalNetworkUsageDescription"] = "MotoLink uses local Wi-Fi/Hotspot to connect nearby riders when cellular internet is unavailable."
           d["UIBackgroundModes"] = ["audio"]
+          if "UIApplicationSceneManifest" not in d:
+              d["UIApplicationSceneManifest"] = {
+                  "UIApplicationSupportsMultipleScenes": False,
+                  "UISceneConfigurations": {
+                      "UIWindowSceneSessionRoleApplication": [
+                          {
+                              "UISceneClassName": "UIWindowScene",
+                              "UISceneConfigurationName": "flutter",
+                              "UISceneDelegateClassName": "FlutterSceneDelegate",
+                              "UISceneStoryboardFile": "Main",
+                          }
+                      ]
+                  },
+              }
           with open(p, "wb") as f:
               plistlib.dump(d, f)
           '
