@@ -45,7 +45,11 @@ workflows:
           cp /tmp/Info.plist ios/Runner/Info.plist
       - name: Get Flutter packages
         script: flutter pub get
-      - name: Build iOS IPA
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+      - name: Build unsigned iOS IPA
+        script: |
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/ipa Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r build/ios/ipa/motolink_intercom.ipa Payload
     artifacts:
       - build/ios/ipa/*.ipa
