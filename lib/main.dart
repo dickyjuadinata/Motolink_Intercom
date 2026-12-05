@@ -392,10 +392,18 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
         _roomListener = listener;
         _liveKitConnected = true;
       });
-    } catch (_) {
-      if (mounted) setState(() => _liveKitConnected = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _liveKitConnected = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('LiveKit error: $e'),
+            backgroundColor: Colors.redAccent,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
     }
-  }
 
   Future<void> _disconnectLiveKit() async {
     await _roomListener?.dispose();
