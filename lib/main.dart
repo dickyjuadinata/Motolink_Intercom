@@ -1,5 +1,3 @@
-import 'package:flutter/services.dart';
-import 'license_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -7,12 +5,13 @@ import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
-void main() => runApp(const MotoLinkApp());
+import 'license_service.dart';
 
 void main() => runApp(const MotoLinkApp());
 
@@ -185,13 +184,12 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   Color _statusColor = Colors.amber;
   bool _isOnline = true;
 
-  bool _voxMode = true; // Default: Hands-Free VOX
+  bool _voxMode = true;
   bool _micActive = false;
   bool _isTransmitting = false;
   double _currentDb = -60.0;
   final double _voxThresholdDb = -30.0;
 
-  // LiveKit Internet Voice Room
   Room? _liveKitRoom;
   bool _liveKitConnected = false;
   final TextEditingController _urlCtrl = TextEditingController();
@@ -239,7 +237,6 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
             _localPeers[senderId] = DateTime.now();
           });
 
-          // Play local UDP audio only when offline (avoid double audio with LiveKit)
           if (!_liveKitConnected && packetType == 1 && bytes.length > 5) {
             final pcmBytes = bytes.sublist(5);
             FlutterPcmSound.feed(PcmArrayInt16(bytes: pcmBytes.buffer.asByteData()));
@@ -372,7 +369,6 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     });
 
     _audioSub = stream.listen((chunk) {
-      // Send over local UDP whenever offline or LiveKit is not joined
       if (_isTransmitting && !_liveKitConnected) {
         _sendUdpPacket(1, chunk);
       }
