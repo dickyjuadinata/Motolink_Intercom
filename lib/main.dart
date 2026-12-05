@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -10,6 +11,7 @@ import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'license_service.dart';
 
@@ -166,6 +168,30 @@ class _LicenseGatePageState extends State<LicenseGatePage> {
   }
 }
 
+class _LocalPeer {
+  String name;
+  DateTime lastSeen;
+  bool isSpeaking;
+
+  _LocalPeer({
+    required this.name,
+    required this.lastSeen,
+    this.isSpeaking = false,
+  });
+}
+
+class _RiderBadge {
+  final String name;
+  final bool isSpeaking;
+  final bool isSelf;
+
+  _RiderBadge({
+    required this.name,
+    required this.isSpeaking,
+    this.isSelf = false,
+  });
+}
+
 class IntercomHomePage extends StatefulWidget {
   const IntercomHomePage({super.key});
 
@@ -176,10 +202,12 @@ class IntercomHomePage extends StatefulWidget {
 class _IntercomHomePageState extends State<IntercomHomePage> {
   static const int _udpPort = 45454;
   static const int _sampleRate = 16000;
+  static const String _riderNamePrefKey = 'motolink_rider_name';
 
   final int _myRiderId = Random().nextInt(0x7FFFFFFF);
-  final Map<int, DateTime> _localPeers = {};
+  final Map<int, _LocalPeer> _localPeers = {};
 
+  String _riderName = 'Rider';
   String _activeMode = 'Checking connection...';
   Color _statusColor = Colors.amber;
   bool _isOnline = true;
@@ -191,7 +219,10 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   final double _voxThresholdDb = -30.0;
 
   Room? _liveKitRoom;
+  EventsListener<RoomEvent>? _roomListener;
   bool _liveKitConnected = false;
+
+  final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _urlCtrl = TextEditingController();
   final TextEditingController _tokenCtrl = TextEditingController();
 
@@ -205,10 +236,42 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   @override
   void initState() {
     super.initState();
+    _loadRiderName();
     _initAudioPlayer();
     _initUdpSocket();
     _checkInitialConnection();
     _connSub = Connectivity().onConnectivityChanged.listen(_updateConnectionMode);
+  }
+
+  Future<void> _loadRiderName() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_riderNamePrefKey);
+    final defaultName = 'Rider-${_myRiderId % 1000}';
+    if (!mounted) return;
+    setState(() {
+      _riderName = (saved != null && saved.trim().isNotEmpty) ? saved.trim() : defaultName;
+      _nameCtrl.text = _riderName;
+    });
+  }
+
+  Future<void> _saveRiderName(String name) async {
+    final clean = name.trim().isEmpty ? 'Rider-${_myRiderId % 1000}' : name.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_riderNamePrefKey, clean);
+    if (!mounted) return;
+    setState(() => _riderName = clean);
+  }
+
+  void _notifyMemberJoined(String memberName) {
+    SystemSound.play(SystemSoundType.click);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('$memberName joined the group!'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   Future<void> _initAudioPlayer() async {
@@ -224,31 +287,63 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
       _udpSocket!.listen((RawSocketEvent event) {
         if (event == RawSocketEvent.read) {
           final datagram = _udpSocket?.receive();
-          if (datagram == null || datagram.data.length < 5) return;
+          if (datagram == null || datagram.data.length < 6) return;
 
           final bytes = datagram.data;
-          final header = ByteData.sublistView(bytes, 0, 5);
+          final header = ByteData.sublistView(bytes, 0, 6);
           final packetType = header.getUint8(0);
           final senderId = header.getInt32(1);
+          final speakingFlag = header.getUint8(5) == 1;
 
           if (senderId == _myRiderId) return;
 
-          setState(() {
-            _localPeers[senderId] = DateTime.now();
-          });
+          final isNewPeer = !_localPeers.containsKey(senderId);
 
-          if (!_liveKitConnected && packetType == 1 && bytes.length > 5) {
-            final pcmBytes = bytes.sublist(5);
-            FlutterPcmSound.feed(PcmArrayInt16(bytes: pcmBytes.buffer.asByteData()));
+          if (packetType == 0) {
+            final peerName = bytes.length > 6
+                ? utf8.decode(bytes.sublist(6), allowMalformed: true).trim()
+                : 'Rider-${senderId % 1000}';
+            final displayName = peerName.isEmpty ? 'Rider-${senderId % 1000}' : peerName;
+
+            setState(() {
+              _localPeers[senderId] = _LocalPeer(
+                name: displayName,
+                lastSeen: DateTime.now(),
+                isSpeaking: speakingFlag,
+              );
+            });
+
+            if (isNewPeer && !_liveKitConnected) {
+              _notifyMemberJoined(displayName);
+            }
+          } else if (packetType == 1 && bytes.length > 6) {
+            setState(() {
+              final existing = _localPeers[senderId];
+              if (existing != null) {
+                existing.lastSeen = DateTime.now();
+                existing.isSpeaking = true;
+              } else {
+                _localPeers[senderId] = _LocalPeer(
+                  name: 'Rider-${senderId % 1000}',
+                  lastSeen: DateTime.now(),
+                  isSpeaking: true,
+                );
+              }
+            });
+
+            if (!_liveKitConnected) {
+              final pcmBytes = bytes.sublist(6);
+              FlutterPcmSound.feed(PcmArrayInt16(bytes: pcmBytes.buffer.asByteData()));
+            }
           }
         }
       });
 
       _heartbeatTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-        _sendUdpPacket(0, Uint8List(0));
+        _sendUdpPacket(0, Uint8List.fromList(utf8.encode(_riderName)));
         final cutoff = DateTime.now().subtract(const Duration(seconds: 6));
         setState(() {
-          _localPeers.removeWhere((_, lastSeen) => lastSeen.isBefore(cutoff));
+          _localPeers.removeWhere((_, peer) => peer.lastSeen.isBefore(cutoff));
         });
       });
     } catch (_) {}
@@ -256,16 +351,21 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
   void _sendUdpPacket(int packetType, Uint8List payload) {
     if (_udpSocket == null) return;
-    final packet = Uint8List(5 + payload.length);
-    final header = ByteData.sublistView(packet, 0, 5);
+    final packet = Uint8List(6 + payload.length);
+    final header = ByteData.sublistView(packet, 0, 6);
     header.setUint8(0, packetType);
     header.setInt32(1, _myRiderId);
+    header.setUint8(5, _isTransmitting ? 1 : 0);
     if (payload.isNotEmpty) {
-      packet.setRange(5, packet.length, payload);
+      packet.setRange(6, packet.length, payload);
     }
     try {
       _udpSocket!.send(packet, InternetAddress('255.255.255.255'), _udpPort);
     } catch (_) {}
+  }
+
+  void _onRoomChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _connectLiveKitIfConfigured() async {
@@ -275,19 +375,33 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
     try {
       final room = Room();
+      room.addListener(_onRoomChanged);
+      final listener = room.createListener();
+      listener.on<ParticipantConnectedEvent>((event) {
+        final name = event.participant.name.isNotEmpty
+            ? event.participant.name
+            : event.participant.identity;
+        _notifyMemberJoined(name);
+      });
+
       await room.connect(url, token);
       await room.localParticipant?.setMicrophoneEnabled(_isTransmitting);
+      if (!mounted) return;
       setState(() {
         _liveKitRoom = room;
+        _roomListener = listener;
         _liveKitConnected = true;
       });
     } catch (_) {
-      setState(() => _liveKitConnected = false);
+      if (mounted) setState(() => _liveKitConnected = false);
     }
   }
 
   Future<void> _disconnectLiveKit() async {
+    await _roomListener?.dispose();
+    _roomListener = null;
     if (_liveKitRoom != null) {
+      _liveKitRoom!.removeListener(_onRoomChanged);
       await _liveKitRoom!.disconnect();
       await _liveKitRoom!.dispose();
       _liveKitRoom = null;
@@ -383,6 +497,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   }
 
   void _openRoomSettings() {
+    _nameCtrl.text = _riderName;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -399,15 +514,23 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Internet Voice Room (LiveKit)',
+              'Rider Profile & Voice Room',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Optional: Enter your LiveKit Cloud URL and Room Token for unlimited-range internet audio. Leave blank to use Local Hotspot UDP only.',
-              style: TextStyle(fontSize: 12, color: Colors.white60),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Your Rider Name (Shown to Group)',
+                border: OutlineInputBorder(),
+              ),
             ),
             const SizedBox(height: 14),
+            const Text(
+              'LiveKit Cloud (Optional for Internet Mode)',
+              style: TextStyle(fontSize: 12, color: Colors.white70, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
             TextField(
               controller: _urlCtrl,
               decoration: const InputDecoration(
@@ -428,13 +551,14 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
               width: double.infinity,
               child: FilledButton(
                 onPressed: () async {
-                  Navigator.pop(ctx);
+                  await _saveRiderName(_nameCtrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   if (_isOnline) {
                     await _disconnectLiveKit();
                     await _connectLiveKitIfConfigured();
                   }
                 },
-                child: const Text('Save & Connect Room'),
+                child: const Text('Save & Connect'),
               ),
             ),
           ],
@@ -443,16 +567,41 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     );
   }
 
+  List<_RiderBadge> _buildRiderList() {
+    final list = <_RiderBadge>[
+      _RiderBadge(
+        name: '$_riderName (You)',
+        isSpeaking: _isTransmitting,
+        isSelf: true,
+      ),
+    ];
+
+    if (_liveKitConnected && _liveKitRoom != null) {
+      for (final p in _liveKitRoom!.remoteParticipants.values) {
+        final name = p.name.isNotEmpty ? p.name : p.identity;
+        list.add(_RiderBadge(name: name, isSpeaking: p.isSpeaking));
+      }
+    } else {
+      for (final peer in _localPeers.values) {
+        list.add(_RiderBadge(name: peer.name, isSpeaking: peer.isSpeaking));
+      }
+    }
+    return list;
+  }
+
   @override
   void dispose() {
     _heartbeatTimer?.cancel();
     _connSub?.cancel();
     _ampSub?.cancel();
     _audioSub?.cancel();
+    _nameCtrl.dispose();
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
     _recorder.dispose();
     _udpSocket?.close();
+    _roomListener?.dispose();
+    _liveKitRoom?.removeListener(_onRoomChanged);
     _liveKitRoom?.dispose();
     FlutterPcmSound.release();
     super.dispose();
@@ -461,9 +610,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   @override
   Widget build(BuildContext context) {
     final hostLabel = Platform.isIOS ? 'iOS (Host)' : 'Android';
-    final totalRiders = _liveKitConnected
-        ? (_liveKitRoom?.remoteParticipants.length ?? 0) + 1
-        : _localPeers.length + 1;
+    final riders = _buildRiderList();
 
     return Scaffold(
       appBar: AppBar(
@@ -472,12 +619,12 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
           IconButton(
             onPressed: _openRoomSettings,
             icon: const Icon(Icons.settings),
-            tooltip: 'Voice Room Settings',
+            tooltip: 'Rider Name & Voice Room',
           ),
           Padding(
             padding: const EdgeInsets.only(right: 14),
             child: Chip(
-              label: Text('$totalRiders Riders'),
+              label: Text('${riders.length} Riders'),
               backgroundColor: Colors.white10,
             ),
           )
@@ -489,7 +636,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
           children: [
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: _statusColor.withOpacity(0.12),
                 border: Border.all(color: _statusColor, width: 1.5),
@@ -506,7 +653,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                   Text(
                     _activeMode,
                     style: TextStyle(
-                      fontSize: 17,
+                      fontSize: 16,
                       fontWeight: FontWeight.bold,
                       color: _statusColor,
                     ),
@@ -515,15 +662,65 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                   Text(
                     _isOnline
                         ? (_liveKitConnected
-                            ? 'Connected to Internet Voice Room. Auto-switches to Local UDP if signal drops.'
-                            : 'Online. Tap ⚙️ top-right to add a LiveKit Room, or use Local Hotspot UDP.')
+                            ? 'Connected to LiveKit Voice Room. Auto-switches to Local UDP if signal drops.'
+                            : 'Online. Tap ⚙️ top-right to set your name or add LiveKit Room.')
                         : 'Broadcast UDP on port $_udpPort active for nearby iOS & Android riders.',
                     style: const TextStyle(fontSize: 12, color: Colors.white70),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Active Riders (${riders.length})',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white60),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: riders.map((r) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: r.isSpeaking
+                          ? Colors.greenAccent.withOpacity(0.18)
+                          : Colors.white10,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: r.isSpeaking ? Colors.greenAccent : Colors.white24,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          r.isSpeaking ? Icons.graphic_eq : Icons.person,
+                          size: 14,
+                          color: r.isSpeaking
+                              ? Colors.greenAccent
+                              : (r.isSelf ? Colors.amber : Colors.white70),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          r.name,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: r.isSelf ? FontWeight.bold : FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 18),
             SegmentedButton<bool>(
               segments: const [
                 ButtonSegment(value: true, label: Text('Hands-Free (VOX)')),
@@ -544,8 +741,8 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
             GestureDetector(
               onTap: _toggleMic,
               child: Container(
-                width: 150,
-                height: 150,
+                width: 144,
+                height: 144,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _isTransmitting
@@ -563,7 +760,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                   children: [
                     Icon(
                       _isTransmitting ? Icons.graphic_eq : Icons.headset_mic,
-                      size: 46,
+                      size: 44,
                       color: _isTransmitting ? Colors.greenAccent : Colors.white,
                     ),
                     const SizedBox(height: 8),
@@ -577,9 +774,9 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Text(
-              'Mic Level: ${_currentDb.toStringAsFixed(1)} dB • Local Peers: ${_localPeers.length}',
+              'Mic Level: ${_currentDb.toStringAsFixed(1)} dB • Nearby UDP: ${_localPeers.length}',
               style: const TextStyle(fontSize: 13, color: Colors.white60),
             ),
             const Spacer(),
