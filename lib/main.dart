@@ -451,7 +451,11 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
         connectOptions: const ConnectOptions(
           timeouts: Timeouts(
             connection: Duration(seconds: 20),
+            debounce: Duration(milliseconds: 100),
+            publish: Duration(seconds: 15),
+            subscribe: Duration(seconds: 15),
             peerConnection: Duration(seconds: 20),
+            iceRestart: Duration(seconds: 20),
           ),
         ),
       );
@@ -531,7 +535,6 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   }
 
   Future<void> _onMicButtonTap() async {
-    // In Push-to-Talk mode, tapping toggles transmitting on/off
     if (!_voxMode) {
       if (!_micActive) {
         final status = await Permission.microphone.request();
@@ -547,7 +550,6 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
       return;
     }
 
-    // In Hands-Free VOX mode, tapping turns VOX listening on/off
     if (_micActive) {
       await _stopLocalRecorder();
       await _syncLiveKitMic(false);
