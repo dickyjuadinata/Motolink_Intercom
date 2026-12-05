@@ -12,6 +12,7 @@ workflows:
           flutter create --org com.motolink --project-name motolink_intercom .
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           cp /tmp/Info.plist ios/Runner/Info.plist
+          python3 -c 'import os; p="android/build.gradle.kts"; g="android/build.gradle"; open(p,"a").write("\nsubprojects { plugins.withId(\"com.android.library\") { extensions.configure<com.android.build.gradle.LibraryExtension> { compileSdk = 36 } } }\n") if os.path.exists(p) else open(g,"a").write("\nsubprojects { plugins.withId(\"com.android.library\") { android { compileSdkVersion 36 } } }\n")'
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build Android APK
