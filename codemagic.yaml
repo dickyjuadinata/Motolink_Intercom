@@ -5,6 +5,13 @@ workflows:
     environment:
       flutter: stable
     scripts:
+      - name: Generate platform files & restore permissions
+        script: |
+          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          cp ios/Runner/Info.plist /tmp/Info.plist
+          flutter create --org com.motolink --project-name motolink_intercom .
+          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp /tmp/Info.plist ios/Runner/Info.plist
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build Android APK
@@ -19,6 +26,13 @@ workflows:
       flutter: stable
       xcode: latest
     scripts:
+      - name: Generate platform files & restore permissions
+        script: |
+          cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          cp ios/Runner/Info.plist /tmp/Info.plist
+          flutter create --org com.motolink --project-name motolink_intercom .
+          cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp /tmp/Info.plist ios/Runner/Info.plist
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build iOS IPA
