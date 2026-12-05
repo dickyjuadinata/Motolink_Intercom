@@ -14,6 +14,8 @@ import 'package:record/record.dart';
 
 void main() => runApp(const MotoLinkApp());
 
+void main() => runApp(const MotoLinkApp());
+
 class MotoLinkApp extends StatelessWidget {
   const MotoLinkApp({super.key});
 
@@ -25,7 +27,142 @@ class MotoLinkApp extends StatelessWidget {
       theme: ThemeData.dark(useMaterial3: true).copyWith(
         scaffoldBackgroundColor: const Color(0xFF090D16),
       ),
-      home: const IntercomHomePage(),
+      home: const LicenseGatePage(),
+    );
+  }
+}
+
+class LicenseGatePage extends StatefulWidget {
+  const LicenseGatePage({super.key});
+
+  @override
+  State<LicenseGatePage> createState() => _LicenseGatePageState();
+}
+
+class _LicenseGatePageState extends State<LicenseGatePage> {
+  bool _loading = true;
+  bool _unlocked = false;
+  String _deviceId = '';
+  String _error = '';
+  final TextEditingController _keyCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _initLicense();
+  }
+
+  Future<void> _initLicense() async {
+    final id = await LicenseService.getOrCreateDeviceId();
+    final res = await LicenseService.checkSavedLicense();
+    if (!mounted) return;
+    setState(() {
+      _deviceId = id;
+      _unlocked = res.valid;
+      _loading = false;
+    });
+  }
+
+  Future<void> _activate() async {
+    final res = await LicenseService.activateLicense(_keyCtrl.text);
+    if (!mounted) return;
+    if (res.valid) {
+      setState(() {
+        _unlocked = true;
+        _error = '';
+      });
+    } else {
+      setState(() => _error = res.message);
+    }
+  }
+
+  @override
+  void dispose() {
+    _keyCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_unlocked) {
+      return const IntercomHomePage();
+    }
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(Icons.lock_outline, size: 52, color: Colors.amber),
+              const SizedBox(height: 16),
+              const Text(
+                'MotoLink Activation Required',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Send your Device ID to the app owner to receive your offline license key.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.white70),
+              ),
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white10,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Your Device ID', style: TextStyle(fontSize: 11, color: Colors.white54)),
+                        const SizedBox(height: 2),
+                        Text(_deviceId, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    IconButton(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: _deviceId));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Device ID copied!')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy, color: Colors.amber),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _keyCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Paste License Key (ML1....)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (_error.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(_error, style: const TextStyle(color: Colors.redAccent, fontSize: 13)),
+              ],
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _activate,
+                child: const Text('Activate MotoLink'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
