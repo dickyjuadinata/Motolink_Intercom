@@ -36,20 +36,30 @@ workflows:
       flutter: stable
       xcode: latest
     scripts:
-      - name: Generate platform files & restore permissions
+      - name: Generate platform files & add iOS permissions
         script: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
-          cp ios/Runner/Info.plist /tmp/Info.plist
           flutter create --org com.motolink --project-name motolink_intercom .
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          cp /tmp/Info.plist ios/Runner/Info.plist
+          python3 -c '
+          import plistlib
+          p = "ios/Runner/Info.plist"
+          with open(p, "rb") as f:
+              d = plistlib.load(f)
+          d["CFBundleDisplayName"] = "MotoLink Intercom"
+          d["NSMicrophoneUsageDescription"] = "MotoLink needs microphone access for hands-free helmet intercom."
+          d["NSLocalNetworkUsageDescription"] = "MotoLink uses local Wi-Fi/Hotspot to connect nearby riders when cellular internet is unavailable."
+          d["UIBackgroundModes"] = ["audio"]
+          with open(p, "wb") as f:
+              plistlib.dump(d, f)
+          '
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build unsigned iOS IPA
         script: |
           flutter build ios --release --no-codesign
           mkdir -p build/ios/ipa Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r build/ios/ipa/motolink_intercom.ipa Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -ry build/ios/ipa/motolink_intercom.ipa Payload
     artifacts:
       - build/ios/ipa/*.ipa
