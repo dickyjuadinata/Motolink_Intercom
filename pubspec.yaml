@@ -1,0 +1,24 @@
+name: motolink_intercom
+description: Cross-platform (iOS & Android) helmet intercom with Auto-Failover (LiveKit Internet Voice Room + Local Wi-Fi UDP Audio) and Hands-Free VOX.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  connectivity_plus: ^6.0.5
+  permission_handler: ^11.3.1
+  record: ^5.1.2
+  flutter_pcm_sound: ^3.1.2
+  livekit_client: ^2.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
