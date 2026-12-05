@@ -216,6 +216,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
   bool _voxMode = true;
   bool _micActive = false;
+  bool _pttPressed = false;
   bool _isTransmitting = false;
   double _currentDb = -60.0;
   final double _voxThresholdDb = -30.0;
@@ -377,7 +378,53 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   }
 
   void _onRoomChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_liveKitConnected && _voxMode && _micActive) {
+      setState(() {
+        _isTransmitting = _liveKitRoom?.localParticipant?.isSpeaking ?? false;
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _stopLocalRecorder() async {
+    await _ampSub?.cancel();
+    await _audioSub?.cancel();
+    _ampSub = null;
+    _audioSub = null;
+    if (await _recorder.isRecording()) {
+      await _recorder.stop();
+    }
+  }
+
+  Future<void> _startLocalRecorderIfNeeded() async {
+    if (_liveKitConnected || !_micActive) return;
+    if (await _recorder.isRecording()) return;
+
+    final stream = await _recorder.startStream(
+      const RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        numChannels: 1,
+        sampleRate: _sampleRate,
+      ),
+    );
+
+    _ampSub = _recorder
+        .onAmplitudeChanged(const Duration(milliseconds: 120))
+        .listen((amp) {
+      if (!mounted || _liveKitConnected) return;
+      setState(() {
+        _currentDb = amp.current;
+        _isTransmitting = _voxMode ? amp.current > _voxThresholdDb : _pttPressed;
+      });
+    });
+
+    _audioSub = stream.listen((chunk) {
+      if (_isTransmitting && !_liveKitConnected) {
+        _sendUdpPacket(1, chunk);
+      }
+    });
   }
 
   Future<void> _connectLiveKitIfConfigured() async {
@@ -386,6 +433,8 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     if (url.isEmpty || token.isEmpty || _liveKitConnected) return;
 
     try {
+      await _stopLocalRecorder();
+
       final room = Room();
       room.addListener(_onRoomChanged);
       final listener = room.createListener();
@@ -406,7 +455,8 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
           ),
         ),
       );
-      await room.localParticipant?.setMicrophoneEnabled(_isTransmitting);
+      final shouldEnableLiveKitMic = _micActive && (_voxMode || _pttPressed);
+      await room.localParticipant?.setMicrophoneEnabled(shouldEnableLiveKitMic);
       if (!mounted) return;
       setState(() {
         _liveKitRoom = room;
@@ -439,6 +489,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     if (mounted) {
       setState(() => _liveKitConnected = false);
     }
+    await _startLocalRecorderIfNeeded();
   }
 
   Future<void> _checkInitialConnection() async {
@@ -479,11 +530,26 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     }
   }
 
-  Future<void> _toggleMic() async {
+  Future<void> _onMicButtonTap() async {
+    // In Push-to-Talk mode, tapping toggles transmitting on/off
+    if (!_voxMode) {
+      if (!_micActive) {
+        final status = await Permission.microphone.request();
+        if (!status.isGranted) return;
+        _micActive = true;
+      }
+      setState(() {
+        _pttPressed = !_pttPressed;
+        _isTransmitting = _pttPressed;
+      });
+      await _syncLiveKitMic(_pttPressed);
+      await _startLocalRecorderIfNeeded();
+      return;
+    }
+
+    // In Hands-Free VOX mode, tapping turns VOX listening on/off
     if (_micActive) {
-      await _ampSub?.cancel();
-      await _audioSub?.cancel();
-      await _recorder.stop();
+      await _stopLocalRecorder();
       await _syncLiveKitMic(false);
       setState(() {
         _micActive = false;
@@ -495,40 +561,16 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     final status = await Permission.microphone.request();
     if (!status.isGranted) return;
 
-    final stream = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        numChannels: 1,
-        sampleRate: _sampleRate,
-      ),
-    );
-
-    _ampSub = _recorder
-        .onAmplitudeChanged(const Duration(milliseconds: 120))
-        .listen((amp) {
-      final wasTransmitting = _isTransmitting;
-      final shouldTransmit = _voxMode ? amp.current > _voxThresholdDb : _isTransmitting;
-      setState(() {
-        _currentDb = amp.current;
-        _isTransmitting = shouldTransmit;
-      });
-      if (wasTransmitting != shouldTransmit) {
-        _syncLiveKitMic(shouldTransmit);
-      }
-    });
-
-    _audioSub = stream.listen((chunk) {
-      if (_isTransmitting && !_liveKitConnected) {
-        _sendUdpPacket(1, chunk);
-      }
-    });
-
-    final initialTransmit = !_voxMode;
-    await _syncLiveKitMic(initialTransmit);
     setState(() {
       _micActive = true;
-      _isTransmitting = initialTransmit;
+      _isTransmitting = false;
     });
+
+    if (_liveKitConnected) {
+      await _syncLiveKitMic(true);
+    } else {
+      await _startLocalRecorderIfNeeded();
+    }
   }
 
   void _openRoomSettings() {
@@ -648,6 +690,15 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     final hostLabel = Platform.isIOS ? 'iOS (Host)' : 'Android';
     final riders = _buildRiderList();
 
+    String buttonText;
+    if (!_voxMode) {
+      buttonText = _pttPressed ? 'LIVE AUDIO' : 'TAP TO TALK';
+    } else if (!_micActive) {
+      buttonText = 'TAP TO START';
+    } else {
+      buttonText = _isTransmitting ? 'LIVE AUDIO' : 'VOX STANDBY';
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('MotoLink Intercom'),
@@ -763,19 +814,21 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                 ButtonSegment(value: false, label: Text('Push-to-Talk')),
               ],
               selected: {_voxMode},
-              onSelectionChanged: (val) {
+              onSelectionChanged: (val) async {
+                final newVox = val.first;
                 setState(() {
-                  _voxMode = val.first;
-                  if (_micActive) {
-                    _isTransmitting = !_voxMode;
-                    _syncLiveKitMic(_isTransmitting);
-                  }
+                  _voxMode = newVox;
+                  _pttPressed = false;
+                  _isTransmitting = false;
                 });
+                if (_liveKitConnected) {
+                  await _syncLiveKitMic(_micActive && newVox);
+                }
               },
             ),
             const Spacer(),
             GestureDetector(
-              onTap: _toggleMic,
+              onTap: _onMicButtonTap,
               child: Container(
                 width: 144,
                 height: 144,
@@ -783,11 +836,13 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                   shape: BoxShape.circle,
                   color: _isTransmitting
                       ? Colors.greenAccent.withOpacity(0.2)
-                      : (_micActive ? Colors.lightBlueAccent.withOpacity(0.18) : Colors.white10),
+                      : (_micActive && _voxMode
+                          ? Colors.lightBlueAccent.withOpacity(0.18)
+                          : Colors.white10),
                   border: Border.all(
                     color: _isTransmitting
                         ? Colors.greenAccent
-                        : (_micActive ? Colors.lightBlueAccent : Colors.white24),
+                        : (_micActive && _voxMode ? Colors.lightBlueAccent : Colors.white24),
                     width: 3,
                   ),
                 ),
@@ -801,9 +856,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      !_micActive
-                          ? 'TAP TO START'
-                          : (_isTransmitting ? 'LIVE AUDIO' : 'VOX STANDBY'),
+                      buttonText,
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
                   ],
@@ -812,7 +865,9 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
             ),
             const SizedBox(height: 14),
             Text(
-              'Mic Level: ${_currentDb.toStringAsFixed(1)} dB • Nearby UDP: ${_localPeers.length}',
+              _liveKitConnected
+                  ? 'Voice Room Audio • Nearby UDP: ${_localPeers.length}'
+                  : 'Mic Level: ${_currentDb.toStringAsFixed(1)} dB • Nearby UDP: ${_localPeers.length}',
               style: const TextStyle(fontSize: 13, color: Colors.white60),
             ),
             const Spacer(),
