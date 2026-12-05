@@ -234,6 +234,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   StreamSubscription<Amplitude>? _ampSub;
   StreamSubscription<Uint8List>? _audioSub;
   Timer? _heartbeatTimer;
+  Timer? _offlineDebounce;
 
   @override
   void initState() {
@@ -395,7 +396,16 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
         _notifyMemberJoined(name);
       });
 
-      await room.connect(url, token);
+      await room.connect(
+        url,
+        token,
+        connectOptions: const ConnectOptions(
+          timeouts: Timeouts(
+            connection: Duration(seconds: 20),
+            peerConnection: Duration(seconds: 20),
+          ),
+        ),
+      );
       await room.localParticipant?.setMicrophoneEnabled(_isTransmitting);
       if (!mounted) return;
       setState(() {
@@ -433,28 +443,33 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
   Future<void> _checkInitialConnection() async {
     final results = await Connectivity().checkConnectivity();
-    _updateConnectionMode(results);
+    await _updateConnectionMode(results);
   }
 
   Future<void> _updateConnectionMode(List<ConnectivityResult> results) async {
     final hasInternet = results.contains(ConnectivityResult.mobile) ||
         results.contains(ConnectivityResult.wifi);
 
-    setState(() {
-      _isOnline = hasInternet;
-      if (hasInternet) {
+    if (hasInternet) {
+      _offlineDebounce?.cancel();
+      if (!mounted) return;
+      setState(() {
+        _isOnline = true;
         _activeMode = 'Internet Mode (Online)';
         _statusColor = Colors.greenAccent;
-      } else {
-        _activeMode = 'Offline Mode — Local Hotspot UDP Active';
-        _statusColor = Colors.lightBlueAccent;
-      }
-    });
-
-    if (hasInternet) {
+      });
       await _connectLiveKitIfConfigured();
     } else {
-      await _disconnectLiveKit();
+      _offlineDebounce?.cancel();
+      _offlineDebounce = Timer(const Duration(seconds: 5), () async {
+        if (!mounted) return;
+        setState(() {
+          _isOnline = false;
+          _activeMode = 'Offline Mode — Local Hotspot UDP Active';
+          _statusColor = Colors.lightBlueAccent;
+        });
+        await _disconnectLiveKit();
+      });
     }
   }
 
@@ -611,6 +626,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
   @override
   void dispose() {
+    _offlineDebounce?.cancel();
     _heartbeatTimer?.cancel();
     _connSub?.cancel();
     _ampSub?.cancel();
