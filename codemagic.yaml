@@ -73,9 +73,10 @@ workflows:
       - name: Build unsigned iOS IPA
         script: |
           set -e
-          flutter build ios --release --no-codesign
+          flutter build ios --release --config-only --no-codesign
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos -archivePath build/ios/Runner.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
           mkdir -p build/ios/ipa Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
+          cp -R build/ios/Runner.xcarchive/Products/Applications/Runner.app Payload/
           zip -ry build/ios/ipa/motolink_intercom.ipa Payload
     artifacts:
       - build/ios/ipa/*.ipa
