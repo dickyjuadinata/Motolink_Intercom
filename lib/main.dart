@@ -203,6 +203,8 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   static const int _udpPort = 45454;
   static const int _sampleRate = 16000;
   static const String _riderNamePrefKey = 'motolink_rider_name';
+  static const String _lkUrlPrefKey = 'motolink_lk_url';
+  static const String _lkTokenPrefKey = 'motolink_lk_token';
 
   final int _myRiderId = Random().nextInt(0x7FFFFFFF);
   final Map<int, _LocalPeer> _localPeers = {};
@@ -236,30 +238,39 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   @override
   void initState() {
     super.initState();
-    _loadRiderName();
+    _loadSettings();
     _initAudioPlayer();
     _initUdpSocket();
     _checkInitialConnection();
     _connSub = Connectivity().onConnectivityChanged.listen(_updateConnectionMode);
   }
 
-  Future<void> _loadRiderName() async {
+  Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_riderNamePrefKey);
+    final savedName = prefs.getString(_riderNamePrefKey);
+    final savedUrl = prefs.getString(_lkUrlPrefKey) ?? '';
+    final savedToken = prefs.getString(_lkTokenPrefKey) ?? '';
     final defaultName = 'Rider-${_myRiderId % 1000}';
     if (!mounted) return;
     setState(() {
-      _riderName = (saved != null && saved.trim().isNotEmpty) ? saved.trim() : defaultName;
+      _riderName = (savedName != null && savedName.trim().isNotEmpty) ? savedName.trim() : defaultName;
       _nameCtrl.text = _riderName;
+      _urlCtrl.text = savedUrl;
+      _tokenCtrl.text = savedToken;
     });
+    if (_isOnline && savedUrl.isNotEmpty && savedToken.isNotEmpty) {
+      await _connectLiveKitIfConfigured();
+    }
   }
 
-  Future<void> _saveRiderName(String name) async {
-    final clean = name.trim().isEmpty ? 'Rider-${_myRiderId % 1000}' : name.trim();
+  Future<void> _saveSettings(String name, String url, String token) async {
+    final cleanName = name.trim().isEmpty ? 'Rider-${_myRiderId % 1000}' : name.trim();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_riderNamePrefKey, clean);
+    await prefs.setString(_riderNamePrefKey, cleanName);
+    await prefs.setString(_lkUrlPrefKey, url.trim());
+    await prefs.setString(_lkTokenPrefKey, token.trim());
     if (!mounted) return;
-    setState(() => _riderName = clean);
+    setState(() => _riderName = cleanName);
   }
 
   void _notifyMemberJoined(String memberName) {
@@ -404,6 +415,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
         );
       }
     }
+  }
 
   Future<void> _disconnectLiveKit() async {
     await _roomListener?.dispose();
@@ -559,7 +571,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
               width: double.infinity,
               child: FilledButton(
                 onPressed: () async {
-                  await _saveRiderName(_nameCtrl.text);
+                  await _saveSettings(_nameCtrl.text, _urlCtrl.text, _tokenCtrl.text);
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (_isOnline) {
                     await _disconnectLiveKit();
