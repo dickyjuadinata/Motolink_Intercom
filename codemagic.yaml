@@ -72,6 +72,7 @@ workflows:
         script: flutter pub get
       - name: Build unsigned iOS IPA
         script: |
+          set -e
           flutter build ios --release --no-codesign
           mkdir -p build/ios/ipa Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
