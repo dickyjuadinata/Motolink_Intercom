@@ -236,6 +236,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
   StreamSubscription<Uint8List>? _audioSub;
   Timer? _heartbeatTimer;
   Timer? _offlineDebounce;
+  Timer? _internetProbeTimer;
 
   @override
   void initState() {
@@ -245,6 +246,29 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     _initUdpSocket();
     _checkInitialConnection();
     _connSub = Connectivity().onConnectivityChanged.listen(_updateConnectionMode);
+    _internetProbeTimer = Timer.periodic(const Duration(seconds: 8), (_) async {
+      final reachable = await _hasRealInternet();
+      if (!mounted) return;
+      if (reachable && !_isOnline) {
+        await _switchToOnline();
+      } else if (!reachable && _isOnline && !_liveKitConnected) {
+        await _switchToOffline();
+      }
+    });
+  }
+
+  Future<bool> _hasRealInternet() async {
+    try {
+      final socket = await Socket.connect(
+        '1.1.1.1',
+        53,
+        timeout: const Duration(seconds: 2),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _loadSettings() async {
@@ -468,7 +492,9 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
         _liveKitConnected = true;
       });
     } catch (e) {
-      if (mounted) {
+      if (!mounted) return;
+      final errText = e.toString();
+      if (errText.contains('invalid token')) {
         setState(() => _liveKitConnected = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -477,6 +503,9 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
             duration: const Duration(seconds: 6),
           ),
         );
+      } else {
+        // Network unreachable / DNS failed -> automatically fall back to Offline Local UDP
+        await _switchToOffline();
       }
     }
   }
@@ -496,34 +525,43 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
     await _startLocalRecorderIfNeeded();
   }
 
+  Future<void> _switchToOnline() async {
+    _offlineDebounce?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _isOnline = true;
+      _activeMode = 'Internet Mode (Online)';
+      _statusColor = Colors.greenAccent;
+    });
+    await _connectLiveKitIfConfigured();
+  }
+
+  Future<void> _switchToOffline() async {
+    if (!mounted) return;
+    setState(() {
+      _isOnline = false;
+      _activeMode = 'Offline Mode — Local Hotspot UDP Active';
+      _statusColor = Colors.lightBlueAccent;
+    });
+    await _disconnectLiveKit();
+  }
+
   Future<void> _checkInitialConnection() async {
     final results = await Connectivity().checkConnectivity();
     await _updateConnectionMode(results);
   }
 
   Future<void> _updateConnectionMode(List<ConnectivityResult> results) async {
-    final hasInternet = results.contains(ConnectivityResult.mobile) ||
+    final hasLink = results.contains(ConnectivityResult.mobile) ||
         results.contains(ConnectivityResult.wifi);
+    final hasInternet = hasLink ? await _hasRealInternet() : false;
 
     if (hasInternet) {
-      _offlineDebounce?.cancel();
-      if (!mounted) return;
-      setState(() {
-        _isOnline = true;
-        _activeMode = 'Internet Mode (Online)';
-        _statusColor = Colors.greenAccent;
-      });
-      await _connectLiveKitIfConfigured();
+      await _switchToOnline();
     } else {
       _offlineDebounce?.cancel();
       _offlineDebounce = Timer(const Duration(seconds: 5), () async {
-        if (!mounted) return;
-        setState(() {
-          _isOnline = false;
-          _activeMode = 'Offline Mode — Local Hotspot UDP Active';
-          _statusColor = Colors.lightBlueAccent;
-        });
-        await _disconnectLiveKit();
+        await _switchToOffline();
       });
     }
   }
@@ -632,9 +670,9 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
                 onPressed: () async {
                   await _saveSettings(_nameCtrl.text, _urlCtrl.text, _tokenCtrl.text);
                   if (ctx.mounted) Navigator.pop(ctx);
-                  if (_isOnline) {
+                  if (await _hasRealInternet()) {
                     await _disconnectLiveKit();
-                    await _connectLiveKitIfConfigured();
+                    await _switchToOnline();
                   }
                 },
                 child: const Text('Save & Connect'),
@@ -670,6 +708,7 @@ class _IntercomHomePageState extends State<IntercomHomePage> {
 
   @override
   void dispose() {
+    _internetProbeTimer?.cancel();
     _offlineDebounce?.cancel();
     _heartbeatTimer?.cancel();
     _connSub?.cancel();
